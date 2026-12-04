@@ -3,7 +3,7 @@ require 'postal/error'
 
 module Postal
   class MaildirSender < Sender
-    DEFAULT_DIR_MODE = 0o770
+    DEFAULT_DIR_MODE = 0o2770
 
     def initialize()
       @maildir_path = File.expand_path(ENV.fetch('POSTAL_MAILDIR_PATH', '/mail/v1'))
@@ -35,7 +35,9 @@ module Postal
       end
 
       # Generate a unique filename for the new message file
-      destination_folder = File.join(@maildir_path, message.recipient_domain, message.recipient_username)
+      domain_folder = File.join(@maildir_path, message.recipient_domain)
+      ensure_directory!(domain_folder)
+      destination_folder = File.join(domain_folder, message.recipient_username)
       ensure_directory!(destination_folder)
 
       new_folder = File.join(destination_folder, "new")
@@ -74,12 +76,17 @@ module Postal
     end
 
     def ensure_directory!(path)
-      return if Dir.exist?(path) && File.writable?(path)
-
       FileUtils.mkdir_p(path, mode: DEFAULT_DIR_MODE) unless Dir.exist?(path)
 
       begin
-        FileUtils.chmod(DEFAULT_DIR_MODE, path) if Dir.exist?(path)
+        # Preserve the shared mail group on descendants, including for a
+        # previously created domain directory without setgid.
+        current_mode = File.stat(path).mode & 0o7777
+        if !File.writable?(path)
+          FileUtils.chmod(DEFAULT_DIR_MODE, path)
+        elsif (current_mode & 0o2000).zero?
+          FileUtils.chmod(current_mode | 0o2000, path)
+        end
       rescue Errno::EPERM, Errno::EACCES
         raise Postal::Error, "Maildir directory #{path} exists but permissions could not be adjusted. Ensure Postal has write access."
       end
